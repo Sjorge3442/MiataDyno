@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NC Miata virtual dyno</title>
+<meta name="claude:search" content="A virtual dyno for the NC Mazda MX-5 Miata. Load CSV data logs of third-gear pulls to plot estimated wheel horsepower or torque against engine RPM and compare two runs with the differences shaded, with adjustable weight, gearing, tire and drag settings. It looks like a dyno printout.">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500&family=Barlow+Condensed:wght@600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#e9edf0;--paper:#fff;--ink:#14202b;--mute:#5a6875;--line:#cfd7de;--hp:#1457c9;--tq:#c9361b;--a:#6b7785;--b:#1457c9;--up:#16874a;--down:#c9361b;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#111a22;--paper:#19242e;--ink:#e8eef3;--mute:#98a8b6;--line:#32414f;--hp:#6aa5ff;--tq:#ff7b5f;--a:#a5b1bd;--b:#6aa5ff;--up:#4fd18b;--down:#ff7b5f}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#111a22;--paper:#19242e;--ink:#e8eef3;--mute:#98a8b6;--line:#32414f;--hp:#6aa5ff;--tq:#ff7b5f;--a:#a5b1bd;--b:#6aa5ff;--up:#4fd18b;--down:#ff7b5f}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Barlow,sans-serif}
+main{max-width:900px;margin:auto;padding:16px}
+h1{font:700 2.2rem/1 "Barlow Condensed",sans-serif;margin:8px 0}
+.sheet{background:var(--paper);border:1px solid var(--line);padding:14px;margin:14px 0}
+.peaks{display:flex;gap:28px;flex-wrap:wrap}
+.peaks b{display:block;font:700 2.6rem/1 "Barlow Condensed",sans-serif}
+svg{width:100%;height:auto;display:block}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+label{font-size:.85rem;color:var(--mute);display:block}
+input,select,button{font:inherit;width:100%;box-sizing:border-box;background:var(--paper);color:var(--ink);border:1px solid var(--line);padding:6px}
+button{cursor:pointer;width:auto}
+</style></head><body><main>
+<h1>NC Miata virtual dyno</h1>
+<p>Load one or more CSV logs of full-throttle 3rd gear pulls. Each file needs time and RPM. Files stay in your browser.</p>
+<div class="sheet"><div class="g"><div><label for="f">Run A, the baseline (CSV)</label><input id="f" type="file" accept=".csv,.txt" multiple></div><div><label for="fb">Run B, to compare (CSV)</label><input id="fb" type="file" accept=".csv,.txt" multiple></div></div><p>Picking several files in one slot averages them.</p>
+<div class="g" id="cols"></div><p id="msg" role="status"></p><button id="demo">Show example data</button></div>
+<div class="sheet"><label for="metric">Chart shows</label><select id="metric" style="width:auto"><option value="hp">Wheel horsepower</option><option value="tq">Wheel torque (lb-ft)</option><option value="both">Horsepower and torque</option></select><div class="peaks" id="peaks"></div><svg id="c" viewBox="0 0 800 430" role="img" aria-label="Run A and run B against RPM"></svg><label id="key"></label><svg id="d" viewBox="0 0 800 170" role="img" aria-label="Change from run A to run B at each RPM"></svg></div>
+<div class="sheet"><div class="g" id="set"></div></div>
+</main><script>
+const $=i=>document.getElementById(i);
+const S=[['w','Weight with driver and fuel (lb)',2700],['gear','3rd gear ratio (6-speed 1.64, 5-speed 1.33)',1.64],['fd','Final drive',4.10],['dia','Tire diameter (in): 16″ 24.1, 17″ 24.3',24.1],['cda','Drag area CdA (m²)',0.62],['crr','Rolling resistance',0.013],['rot','Rotating mass factor',1.08],['temp','Air temperature (°C)',15],['baro','Barometer (kPa)',101.3],['loss','Drivetrain loss (%)',15],['win','Smoothing window (s)',0.8]];
+$('set').innerHTML=S.map(([k,l,v])=>`<div><label for="${k}">${l}</label><input id="${k}" type="number" step="any" value="${v}"></div>`).join('');
+const C=[['t','Time',/time|sec/i],['r','RPM',/rpm|engine speed/i],['th','Throttle or pedal (optional)',/throttle|pedal|accel.*pos|tps|app/i],['m','MAF in g/s (optional)',/maf|mass air/i]];
+let files=[],filesB=[],isDemo=false;
+function parse(text,name){
+ const lines=text.split(/\r?\n/).filter(x=>x.trim());
+ let h=lines.findIndex(x=>/rpm|engine speed/i.test(x)&&/[,;\t]/.test(x));if(h<0)h=0;
+ const d=[',',';','\t'].sort((a,b)=>lines[h].split(b).length-lines[h].split(a).length)[0];
+ const cut=x=>x.split(d).map(c=>c.replace(/"/g,'').trim());
+ return{name,head:cut(lines[h]),rows:lines.slice(h+1).map(cut)};
+}
+function pickers(){
+ const head=files[0].head;
+ $('cols').innerHTML=C.map(([k,l,re])=>{const g=head.findIndex(x=>re.test(x));return`<div><label for="col_${k}">${l}</label><select id="col_${k}"><option value="">none</option>${head.map((x,i)=>`<option value="${i}" ${i==g?'selected':''}>${x.replace(/</g,'&lt;')}</option>`).join('')}</select></div>`}).join('');
+}
+function run(file,p){
+ const names=files[0].head,idx={};
+ for(const[k]of C){const v=$('col_'+k).value;idx[k]=v===''?-1:file.head.indexOf(names[v])}
+ if(idx.t<0||idx.r<0)throw Error('Choose the time and RPM columns.');
+ const num=(row,i)=>{if(i<0)return NaN;const s=row[i]||'';if(s.includes(':'))return s.split(':').reduce((a,b)=>a*60+ +b,0);return s===''?NaN:+s};
+ let a=file.rows.map(x=>({t:num(x,idx.t),r:num(x,idx.r),th:num(x,idx.th),m:num(x,idx.m)})).filter(x=>isFinite(x.t)&&isFinite(x.r));
+ if(a.length<8)throw Error(file.name+' has too few rows with numbers.');
+ const gaps=a.slice(1).map((x,i)=>x.t-a[i].t).sort((x,y)=>x-y);
+ if(gaps[gaps.length>>1]>5)a.forEach(x=>x.t/=1000);
+ const top=a.reduce((m,x)=>x.th>m?x.th:m,0);
+ let best=[],cur=[],peak=0;
+ for(const x of a){
+  const ok=(idx.th<0||x.th>=top*.85)&&x.r>1800&&(!cur.length||(x.r>=peak-150&&x.t-cur[cur.length-1].t<1));
+  if(ok){cur.push(x);peak=Math.max(peak,x.r)}else{cur=[];peak=0}
+  if(cur.length&&cur[cur.length-1].r-cur[0].r>(best.length?best[best.length-1].r-best[0].r:0))best=cur.slice();
+ }
+ if(best.length<8||best[best.length-1].r-best[0].r<1500)throw Error('No clean pull found in '+file.name+'. It needs at least 1,500 RPM of steady climb.');
+ const rad=p.dia*.0254/2*.98,k=2*Math.PI*rad/(60*p.gear*p.fd),mass=p.w*.453592,rho=p.baro*1000/(287.05*(p.temp+273.15));
+ const bins={};let maf=0;
+ for(const x of best){
+  const n=best.filter(y=>Math.abs(y.t-x.t)<=p.win/2);
+  if(n.length<3||x.t-best[0].t<p.win/4||best[best.length-1].t-x.t<p.win/4)continue;
+  const mt=n.reduce((s,y)=>s+y.t,0)/n.length,mr=n.reduce((s,y)=>s+y.r,0)/n.length;
+  const slope=n.reduce((s,y)=>s+(y.t-mt)*(y.r-mr),0)/n.reduce((s,y)=>s+(y.t-mt)**2,0);
+  const v=x.r*k,F=mass*p.rot*slope*k+p.crr*mass*9.81+.5*rho*p.cda*v*v,hp=F*v/745.7;
+  const b=Math.round(x.r/250)*250;(bins[b]=bins[b]||[]).push(hp);
+  if(x.m>maf)maf=x.m;
+ }
+ const pts={};for(const b in bins)pts[b]=bins[b].reduce((s,y)=>s+y,0)/bins[b].length;
+ return{pts,maf};
+}
+function draw(){
+ $('c').innerHTML=$('d').innerHTML=$('peaks').innerHTML=$('key').textContent='';
+ if(!files.length){$('msg').textContent='Load run A to begin.';return}
+ const p={};for(const[k]of S)p[k]=+$(k).value;
+ const sel=$('metric').value,list_=sel==='both'?['hp','tq']:[sel];
+ try{
+  const side=list=>{if(!list.length)return null;const runs=list.map(f=>run(f,p)),o={};
+   [...new Set(runs.flatMap(u=>Object.keys(u.pts)))].forEach(r=>{const v=runs.map(u=>u.pts[r]).filter(x=>x!=null),h=v.reduce((x,y)=>x+y,0)/v.length;o[r]=h});return o};
+  const HA=side(files),HB=side(filesB);
+  const to=(o,m)=>o&&Object.fromEntries(Object.entries(o).map(([r,h])=>[r,m==='tq'?h*5252/r:h]));
+  const arr=o=>Object.keys(o).map(Number).sort((x,y)=>x-y).map(r=>[r,o[r]]);
+  const all=list_.flatMap(m=>[HA,HB].filter(Boolean).flatMap(o=>arr(to(o,m))));
+  const hi=Math.ceil(Math.max(...all.map(x=>x[1]))/20)*20+20;
+  const X=r=>45+(r-2000)/5500*740,Y=v=>400-v/hi*385,pt=([r,v])=>X(r).toFixed(1)+' '+Y(v).toFixed(1);
+  const line=(x1,y1,x2,y2)=>`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="var(--line)"/>`;
+  const path=(d,c,dash)=>`<path fill="none" stroke="var(${c})" stroke-width="3" ${dash?'stroke-dasharray="8 5"':''} d="M${d.map(pt).join('L')}"/>`;
+  const txt=(x,y,t)=>`<text x="${x}" y="${y}" fill="var(--mute)" font-size="14" text-anchor="middle">${t}</text>`;
+  let g='';
+  for(let v=0;v<=hi;v+=20)g+=line(45,Y(v),785,Y(v))+txt(22,Y(v)+5,v);
+  for(let r=2000;r<=7500;r+=500)g+=line(X(r),15,X(r),400)+txt(X(r),420,r);
+  let lines='',cards='',diff='';
+  list_.forEach((m,n)=>{
+  const A=to(HA,m),B=to(HB,m),unit=m==='tq'?'lb-ft':'hp',dash=m==='tq'&&sel==='both';
+  const both=B?arr(A).filter(([r])=>B[r]!=null).map(([r,v])=>[r,v,B[r]]):[];
+  for(let i=1;i<both.length;i++){
+   const[r0,a0,b0]=both[i-1],[r1,a1,b1]=both[i];if(r1-r0>250)continue;
+   const d0=b0-a0,d1=b1-a1;
+   const poly=(l,rt,up)=>g+=`<path fill="var(${up?'--up':'--down'})" opacity=".3" d="M${l.map(pt).join('L')}L${rt.map(pt).join('L')}Z"/>`;
+   if(d0*d1<0){const t=d0/(d0-d1),m=[r0+(r1-r0)*t,a0+(a1-a0)*t];poly([[r0,a0],m],[[r0,b0]],d0>0);poly([m,[r1,a1]],[[r1,b1]],d1>0)}
+   else poly([[r0,a0],[r1,a1]],[[r1,b1],[r0,b0]],d0+d1>0);
+  }
+  lines+=path(arr(A),'--a',dash)+(B?path(arr(B),'--b',dash):'');
+  const peak=o=>arr(o).reduce((m,x)=>x[1]>m[1]?x:m);
+  const card=(v,l,c)=>`<div><b style="color:var(${c})">${v}</b>${l}</div>`;
+  const sg=v=>(v>0?'+':'')+v.toFixed(1);
+  const pa=peak(A);
+  cards+=card(pa[1].toFixed(1),`Run A peak ${unit} at ${pa[0]}`,'--a');
+  if(B){
+   const pb=peak(B);cards+=card(pb[1].toFixed(1),`Run B peak ${unit} at ${pb[0]}`,'--b')+card(sg(pb[1]-pa[1]),'change at peak',pb[1]>=pa[1]?'--up':'--down');
+   if(both.length){
+    const avg=both.reduce((t,[,x,y])=>t+y-x,0)/both.length;cards+=card(sg(avg),`average change, ${both[0][0]}–${both[both.length-1][0]} RPM`,avg>=0?'--up':'--down');
+    const max=Math.max(2,...both.map(([,x,y])=>Math.abs(y-x)));
+    diff+=`<g transform="translate(0 ${n*170})">`+txt(415,14,`Change in ${unit}`)+line(45,85,785,85)+txt(22,90,0)+both.map(([r,x,y])=>{const d=y-x,h=Math.abs(d)/max*60;return`<rect x="${X(r)-11}" y="${d>0?85-h:85}" width="22" height="${h}" fill="var(${d>0?'--up':'--down'})"/>`+txt(X(r),d>0?80-h:99+h,sg(d))}).join('')+'</g>';
+   }
+  }
+  });
+  $('c').innerHTML=g+lines;$('d').innerHTML=diff;$('d').setAttribute('viewBox','0 0 800 '+170*list_.length);
+  $('key').textContent=HB?'Gray is run A, blue is run B. Green shading means B made more, red means less. Bars show B minus A.'+(sel==='both'?' Solid lines are horsepower, dashed lines are torque.':''):'Load run B to see the differences.';
+  $('peaks').innerHTML=cards;
+  $('msg').textContent=isDemo?'Showing made-up example data, not your car.':'';
+ }catch(e){$('msg').textContent=e.message;$('c').innerHTML=''}
+}
+function sample(gain){
+ const curve=r=>130-((r-4800)/300)**2*.3+gain*Math.sin((r-3600)/900);
+ let r=2500,t=0,out='Time,RPM,Throttle,MAF\n';
+ const k=2*Math.PI*.2998/(60*1.64*4.1),m=2700*.453592;
+ while(r<7100){
+  out+=`${t.toFixed(2)},${r.toFixed(0)},100,${(curve(r)*r/5252*1.4).toFixed(1)}\n`;
+  const v=r*k,F=curve(r)*r/5252*745.7/v;
+  r+=(F-.013*m*9.81-.5*1.22*.62*v*v)/(m*1.08*k)*.05;t+=.05;
+ }
+ return parse(out,'example');
+}
+function demo(){isDemo=true;files=[sample(0)];filesB=[sample(5)];pickers();draw()}
+for(const id of['f','fb'])$(id).onchange=async e=>{if(!e.target.files.length)return;
+ try{const got=await Promise.all([...e.target.files].map(async f=>parse(await f.text(),f.name)));
+  if(isDemo){files=[];filesB=[];isDemo=false}
+  id==='f'?files=got:filesB=got;if(files.length)pickers();draw()}
+ catch(x){$('msg').textContent='That file could not be read. Export it as CSV and try again.'}};
+$('demo').onclick=demo;
+document.addEventListener('change',e=>{if(e.target.type!=='file')draw()});
+demo();
+</script></body></html>
