@@ -10,6 +10,7 @@
 :root[data-theme=dark]{color-scheme:dark;--bg:#111a22;--paper:#19242e;--ink:#e8eef3;--mute:#98a8b6;--line:#32414f;--hp:#6aa5ff;--tq:#ff7b5f;--a:#a5b1bd;--b:#6aa5ff;--up:#4fd18b;--down:#ff7b5f}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Barlow,sans-serif}
 main{max-width:900px;margin:auto;padding:16px}
+h2{font:700 1.4rem/1.2 "Barlow Condensed",sans-serif;margin:0 0 6px}
 h1{font:700 2.2rem/1 "Barlow Condensed",sans-serif;margin:8px 0}
 .sheet{background:var(--paper);border:1px solid var(--line);padding:14px;margin:14px 0}
 .peaks{display:flex;gap:28px;flex-wrap:wrap}
@@ -26,13 +27,15 @@ button{cursor:pointer;width:auto}
 <div class="g"><div><label for="pa">Run A pull</label><select id="pa"></select></div><div><label for="pb">Run B pull</label><select id="pb"></select></div></div>
 <svg id="tl" viewBox="0 0 800 200" role="img" aria-label="RPM over time around each selected pull"></svg>
 <div class="g" id="cols"></div><p id="msg" role="status"></p><button id="demo">Show example data</button></div>
+<div class="sheet"><h2>Pull summaries</h2><div id="sum"></div></div>
 <div class="sheet"><label for="metric">Chart shows</label><select id="metric" style="width:auto"><option value="hp">Wheel horsepower</option><option value="tq">Wheel torque (lb-ft)</option><option value="both">Horsepower and torque</option></select><div class="peaks" id="peaks"></div><svg id="c" viewBox="0 0 800 430" role="img" aria-label="Run A and run B against RPM"></svg><label id="key"></label><svg id="d" viewBox="0 0 800 170" role="img" aria-label="Change from run A to run B at each RPM"></svg></div>
+<div class="sheet"><h2>Engine health check</h2><div id="health"></div></div>
 <div class="sheet"><div class="g" id="set"></div></div>
 </main><script>
 const $=i=>document.getElementById(i);
-const S=[['w','Weight with driver and fuel (lb)',2700],['gear','3rd gear ratio (6-speed 1.64, 5-speed 1.33)',1.64],['fd','Final drive',4.10],['dia','Tire diameter (in): 16″ 24.1, 17″ 24.3',24.1],['cda','Drag area CdA (m²)',0.62],['crr','Rolling resistance',0.013],['rot','Rotating mass factor',1.08],['temp','Air temperature (°C)',15],['baro','Barometer (kPa)',101.3],['loss','Drivetrain loss (%)',15],['win','Smoothing window (s)',0.8]];
+const S=[['w','Weight with driver and fuel (lb)',2700],['gear','3rd gear ratio (6-speed 1.64, 5-speed 1.33)',1.64],['fd','Final drive',4.10],['dia','Tire diameter (in): 16″ 24.1, 17″ 24.3',24.1],['cda','Drag area CdA (m²)',0.62],['crr','Rolling resistance',0.013],['rot','Rotating mass factor',1.08],['temp','Air temperature (°C)',15],['baro','Barometer (kPa)',101.3],['loss','Drivetrain loss (%)',15],['klim','Knock warning at (degrees retard)',3],['llim','Lean warning (lambda above target)',0.05],['lmax','Lean warning with no target (lambda)',0.92],['win','Smoothing window (s)',0.8]];
 $('set').innerHTML=S.map(([k,l,v])=>`<div><label for="${k}">${l}</label><input id="${k}" type="number" step="any" value="${v}"></div>`).join('');
-const C=[['t','Time',/time|sec/i],['r','RPM',/rpm|engine speed/i],['th','Throttle or pedal (optional)',/throttle|pedal|accel.*pos|tps|app/i],['m','MAF in g/s (optional)',/maf|mass air/i]];
+const C=[['t','Time',/time|sec/i],['r','RPM',/rpm|engine speed/i],['th','Throttle or pedal (optional)',/throttle|pedal|accel.*pos|tps|app/i],['m','MAF in g/s (optional)',/maf|mass air/i],['kr','Knock retard, degrees (optional)',/knock.*(retard|corr)|\bkr\b/i],['ta','Timing advance, degrees (optional)',/(timing|spark|ignition).*adv|ignition timing/i],['la','Actual lambda or AFR (optional)',/^(?!.*(command|target|desired)).*(lambda|afr\b|a\/f|air.?fuel|equiv)/i],['ls','Target lambda or AFR (optional)',/(command|target|desired).*(lambda|afr\b|a\/f|air.?fuel|equiv)|(lambda|afr).*(command|target|desired)/i]];
 let files=[],filesB=[],isDemo=false;
 function parse(text,name){
  const lines=text.split(/\r?\n/).filter(x=>x.trim());
@@ -50,10 +53,11 @@ function pulls(file){
  for(const[k]of C){const v=$('col_'+k).value;idx[k]=v===''?-1:file.head.indexOf(names[v])}
  if(idx.t<0||idx.r<0)throw Error('Choose the time and RPM columns.');
  const num=(row,i)=>{if(i<0)return NaN;const s=row[i]||'';if(s.includes(':'))return s.split(':').reduce((a,b)=>a*60+ +b,0);return s===''?NaN:+s};
- const a=file.rows.map(x=>({t:num(x,idx.t),r:num(x,idx.r),th:num(x,idx.th),m:num(x,idx.m)})).filter(x=>isFinite(x.t)&&isFinite(x.r));
+ const a=file.rows.map(x=>({t:num(x,idx.t),r:num(x,idx.r),th:num(x,idx.th),m:num(x,idx.m),kr:num(x,idx.kr),ta:num(x,idx.ta),la:num(x,idx.la),ls:num(x,idx.ls)})).filter(x=>isFinite(x.t)&&isFinite(x.r));
  if(a.length<8)throw Error(file.name+' has too few rows with numbers.');
  const gaps=a.slice(1).map((x,i)=>x.t-a[i].t).sort((x,y)=>x-y);
  if(gaps[gaps.length>>1]>5)a.forEach(x=>x.t/=1000);
+ a.forEach(x=>{if(x.la>5)x.la/=14.7;if(x.ls>5)x.ls/=14.7});
  const top=a.reduce((m,x)=>x.th>m?x.th:m,0),found=[];
  let cur=[],peak=0;
  const close=()=>{
@@ -113,7 +117,77 @@ function timeline(sel){
  });
  $('tl').innerHTML=g;
 }
+function health(sel,p){
+ const runs=sel.filter(([l])=>l.length).map(([l,c,name])=>({c,name,d:l.flatMap(u=>u.data)}));
+ const rs=runs.flatMap(u=>u.d.map(x=>x.r)),lo=Math.min(...rs)-200,hi=Math.max(...rs)+200,X=r=>45+(r-lo)/(hi-lo)*740;
+ const series=(d,k,worst)=>{const o={};d.forEach(x=>{if(isFinite(x[k]))(o[x.r]=o[x.r]||[]).push(x[k])});return Object.keys(o).map(Number).sort((a,b)=>a-b).map(r=>[r,worst?Math.max(...o[r].map(Math.abs)):o[r].reduce((a,b)=>a+b,0)/o[r].length])};
+ const chart=(title,lines,step)=>{
+  const v=lines.flatMap(l=>l[0].map(x=>x[1]));if(!v.length)return'';
+  const min=Math.floor(Math.min(...v)/step)*step,max=Math.max(Math.ceil(Math.max(...v)/step)*step,min+step);
+  const inc=step*Math.max(1,Math.ceil((max-min)/step/6)),Y=y=>190-(y-min)/(max-min)*160;
+  const t=(x,y,s)=>`<text x="${x}" y="${y}" fill="var(--mute)" font-size="14" text-anchor="middle">${s}</text>`;
+  let g=t(415,18,title);
+  for(let y=min;y<=max+step/9;y+=inc)g+=`<line x1="45" x2="785" y1="${Y(y)}" y2="${Y(y)}" stroke="var(--line)"/>`+t(22,Y(y)+5,+y.toFixed(2));
+  for(let r=Math.ceil(lo/500)*500;r<=hi;r+=500)g+=t(X(r),212,r);
+  for(const[pts,c,dot]of lines)if(pts.length)g+=`<path fill="none" stroke="var(${c})" stroke-width="${dot?2:3}" stroke-dasharray="${dot?'3 5':''}" d="M${pts.map(([r,y])=>X(r)+' '+Y(y)).join('L')}"/>`;
+  return`<svg viewBox="0 0 800 220" role="img" aria-label="${title}">${g}</svg>`;
+ };
+ const say=(text,bad)=>`<div style="color:var(${bad?'--tq':'--ink'})">${text}${bad?' – WARNING, have this checked':''}</div>`;
+ let out='';
+ for(const u of runs){
+  out+=`<p style="margin-bottom:0"><b>Run ${u.name}</b></p>`;
+  const k=u.d.filter(x=>isFinite(x.kr));
+  if(k.length){const w=k.reduce((a,b)=>Math.abs(b.kr)>Math.abs(a.kr)?b:a),v=Math.abs(w.kr);out+=say(v?`Knock retard: ${v.toFixed(1)}° at most, at ${Math.round(w.r)} RPM`:'Knock retard: none logged in this pull',v>=p.klim)}
+  else out+=say('Knock retard: not logged, so knock was not checked');
+  const f=u.d.filter(x=>isFinite(x.la));
+  if(f.length){
+   const t=f.filter(x=>isFinite(x.ls));
+   if(t.length){const w=t.reduce((a,b)=>b.la-b.ls>a.la-a.ls?b:a),g=w.la-w.ls;out+=say(g>0?`Fueling: furthest lean of target is ${g.toFixed(3)} lambda at ${Math.round(w.r)} RPM`:'Fueling: never leaner than target',g>p.llim)}
+   else{const w=f.reduce((a,b)=>b.la>a.la?b:a);out+=say(`Fueling: leanest is lambda ${w.la.toFixed(3)} (AFR ${(w.la*14.7).toFixed(1)}) at ${Math.round(w.r)} RPM`,w.la>p.lmax)}
+  }else out+=say('Fueling: lambda or AFR not logged, so it was not checked');
+  if(!u.d.some(x=>isFinite(x.ta)))out+=say('Timing advance: not logged');
+ }
+ out+=chart('Knock retard (degrees)',runs.map(u=>[series(u.d,'kr',true),u.c]),1);
+ out+=chart('Timing advance (degrees)',runs.map(u=>[series(u.d,'ta'),u.c]),5);
+ out+=chart('Lambda (dotted is target)',runs.flatMap(u=>[[series(u.d,'ls'),u.c,true],[series(u.d,'la'),u.c]]),.05);
+ $('health').innerHTML=out;
+}
+function summary(p){
+ let out='';
+ for(const[list,slot]of[[files,'A'],[filesB,'B']]){
+  if(!list.length)continue;
+  list.flatMap(f=>pulls(f).map(u=>({...u,file:f.name}))).forEach((u,i)=>{
+   const d=u.data,a=d[0],z=d[d.length-1],time=z.t-a.t,hz=(d.length-1)/time,warn=[],tips=[],facts=[];
+   const pts=Object.values(run(u,p).pts);
+   if(pts.length)facts.push('peak about '+Math.max(...pts).toFixed(0)+' wheel hp');
+   facts.push(time.toFixed(1)+' s long',hz.toFixed(0)+' rows per second');
+   const k=d.filter(x=>isFinite(x.kr)),f=d.filter(x=>isFinite(x.la));
+   let knock=null,missing=[];
+   if(k.length){
+    const w=k.reduce((m,x)=>Math.abs(x.kr)>Math.abs(m.kr)?x:m);knock=Math.abs(w.kr);
+    facts.push(knock?`knock retard up to ${knock.toFixed(1)}° at ${Math.round(w.r)} RPM`:'no knock retard logged');
+    if(knock>=p.klim)warn.push('Knock retard is at or over your warning level. Hold off on hard pulls and have the log reviewed. Check fuel grade and spark plugs.');
+   }else missing.push('knock retard');
+   if(f.length){
+    const t=f.filter(x=>isFinite(x.ls));
+    const bad=t.length?t.some(x=>x.la-x.ls>p.llim):f.some(x=>x.la>p.lmax);
+    if(bad)warn.push('Fueling ran leaner than your warning level. Have the fuel system, intake leaks and tune checked before more hard pulls.');
+    else facts.push(t.length?'fueling within your lean limit of target':'fueling within your lean limit (no target logged)');
+   }else missing.push('lambda or AFR');
+   const timing=knock===null?'No view on timing, because knock was not logged.':knock>0?'Do not add timing on the strength of this pull: the engine computer pulled some.':'No knock retard in this log, but that alone does not show that more timing is safe or would make power. A tuner has to test that, ideally on a dyno.';
+   if(missing.length)tips.push('Add '+missing.join(' and ')+' to your logging.');
+   if(!d.some(x=>isFinite(x.ta)))tips.push('Add timing advance to your logging.');
+   if(hz<8)tips.push('Log fewer channels or log faster, since brief events can be missed.');
+   if(z.r<6500)tips.push('This pull ends below 6,500 RPM, so the top end is unchecked.');
+   const state=warn.length?['Warnings','--tq']:missing.length?['Incomplete check','--mute']:['No warnings in logged data','--up'];
+   out+=`<div style="border-left:5px solid var(${state[1]});padding:4px 12px;margin:10px 0"><b>Run ${slot} log, pull ${i+1}: ${r100(a.r)} to ${r100(z.r)} RPM</b>${list.length>1?' ('+u.file.replace(/</g,'&lt;')+')':''}<div style="color:var(${state[1]})">${state[0]}</div><div>${facts.join(', ')}.</div>${warn.map(x=>`<div style="color:var(--tq)">${x}</div>`).join('')}<div>Timing: ${timing}</div>${tips.length?'<div>Next time: '+tips.join(' ')+'</div>':''}</div>`;
+  });
+ }
+ $('sum').innerHTML=out;
+}
 function draw(reset){
+ $('sum').innerHTML='';
+ $('health').innerHTML='';
  $('tl').innerHTML='';
  $('c').innerHTML=$('d').innerHTML=$('peaks').innerHTML=$('key').textContent='';
  if(!files.length){$('msg').textContent='Load run A to begin.';return}
@@ -122,6 +196,8 @@ function draw(reset){
  try{
   const la=choose('pa',files,0,false,reset),lb=choose('pb',filesB.length?filesB:files,filesB.length?0:1,true,reset);
   timeline([[la,'--a','A'],[lb,'--b','B']]);
+  health([[la,'--a','A'],[lb,'--b','B']],p);
+  summary(p);
   const side=list=>{if(!list.length)return null;const runs=list.map(f=>run(f,p)),o={};
    [...new Set(runs.flatMap(u=>Object.keys(u.pts)))].forEach(r=>{const v=runs.map(u=>u.pts[r]).filter(x=>x!=null),h=v.reduce((x,y)=>x+y,0)/v.length;o[r]=h});return o};
   const HA=side(la),HB=side(lb);
@@ -170,8 +246,8 @@ function draw(reset){
 }
 function sample(){
  const k=2*Math.PI*.2998/(60*1.64*4.1),m=2700*.453592;
- let t=0,out='Time,RPM,Throttle,MAF\n';
- const row=(r,th,curve)=>{out+=`${t.toFixed(2)},${r.toFixed(0)},${th},${(curve*r/5252*1.4).toFixed(1)}\n`;t+=.05};
+ let t=0,out='Time,RPM,Throttle,MAF,Knock Retard,Timing Advance,Lambda,Commanded Lambda\n';
+ const row=(r,th,curve)=>{out+=`${t.toFixed(2)},${r.toFixed(0)},${th},${(curve*r/5252*1.4).toFixed(1)},${th>50&&r>4200&&r<4600?1.5:0},${(10+(r-2400)/250).toFixed(1)},${(.87+Math.sin(r/400)*.01).toFixed(3)},0.87\n`;t+=.05};
  for(const[start,end,gain]of[[2400,7000,0],[2400,6500,5]]){
   for(let i=0;i<60;i++)row(start,15,30);
   let r=start;
