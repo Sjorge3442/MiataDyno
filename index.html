@@ -33,9 +33,9 @@ button{cursor:pointer;width:auto}
 <div class="sheet"><div class="g" id="set"></div></div>
 </main><script>
 const $=i=>document.getElementById(i);
-const S=[['w','Weight with driver and fuel (lb)',2700],['gear','3rd gear ratio (6-speed 1.64, 5-speed 1.33)',1.64],['fd','Final drive',4.10],['dia','Tire diameter (in): 16″ 24.1, 17″ 24.3',24.1],['cda','Drag area CdA (m²)',0.62],['crr','Rolling resistance',0.013],['rot','Rotating mass factor',1.08],['temp','Air temperature (°C)',15],['baro','Barometer (kPa)',101.3],['loss','Drivetrain loss (%)',15],['klim','Knock warning at (degrees retard)',3],['llim','Lean warning (lambda above target)',0.05],['lmax','Lean warning with no target (lambda)',0.92],['win','Smoothing window (s)',0.8]];
+const S=[['w','Weight with driver and fuel (lb)',2700],['gear','3rd gear ratio (6-speed 1.64, 5-speed 1.33)',1.64],['fd','Final drive',4.10],['dia','Tire diameter (in): 16″ 24.1, 17″ 24.3',24.1],['cda','Drag area CdA (m²)',0.62],['crr','Rolling resistance',0.013],['rot','Rotating mass factor',1.08],['temp','Air temperature (°C)',15],['baro','Barometer (kPa)',101.3],['loss','Drivetrain loss (%)',15],['klim','Knock warning at (degrees retard)',3],['llim','Lean warning (lambda above target)',0.05],['lmax','Lean warning with no target (lambda)',0.92],['skip','Ignore fueling at start of pull (s)',1],['win','Smoothing window (s)',0.8]];
 $('set').innerHTML=S.map(([k,l,v])=>`<div><label for="${k}">${l}</label><input id="${k}" type="number" step="any" value="${v}"></div>`).join('');
-const C=[['t','Time',/time|sec/i],['r','RPM',/rpm|engine speed/i],['th','Throttle or pedal (optional)',/throttle|pedal|accel.*pos|tps|app/i],['m','MAF in g/s (optional)',/maf|mass air/i],['kr','Knock retard, degrees (optional)',/knock.*(retard|corr)|\bkr\b/i],['ta','Timing advance, degrees (optional)',/(timing|spark|ignition).*adv|ignition timing/i],['la','Actual lambda or AFR (optional)',/^(?!.*(command|target|desired)).*(lambda|afr\b|a\/f|air.?fuel|equiv)/i],['ls','Target lambda or AFR (optional)',/(command|target|desired).*(lambda|afr\b|a\/f|air.?fuel|equiv)|(lambda|afr).*(command|target|desired)/i]];
+const C=[['t','Time',/time|sec/i],['r','RPM',/rpm|engine speed/i],['th','Throttle or pedal (optional)',/throttle|pedal|accel.*pos|tps|app/i],['m','MAF in g/s (optional)',/maf|mass air/i],['kr','Knock retard, degrees (optional)',/knock.*(retard|corr)|\bkr\b/i],['ta','Timing advance, degrees (optional)',/(timing|spark|ignition).*adv|ignition timing/i],['la','Actual lambda or AFR (optional)',/^(?!.*(command|target|desired|request|set.?point|\bsp\b|\bcmd)).*(lambda|afr|a\/f|air.?fuel|equiv|\beq\b)/i],['ls','Target lambda or AFR (optional)',/(command|target|desired|request|set.?point|\bsp\b|\bcmd).*(lambda|afr|a\/f|air.?fuel|equiv|\beq\b)|(lambda|afr|a\/f|air.?fuel|equiv|\beq\b).*(command|target|desired|request|set.?point|\bsp\b|\bcmd)/i]];
 let files=[],filesB=[],isDemo=false;
 function parse(text,name){
  const lines=text.split(/\r?\n/).filter(x=>x.trim());
@@ -118,7 +118,7 @@ function timeline(sel){
  $('tl').innerHTML=g;
 }
 function health(sel,p){
- const runs=sel.filter(([l])=>l.length).map(([l,c,name])=>({c,name,d:l.flatMap(u=>u.data)}));
+ const runs=sel.filter(([l])=>l.length).map(([l,c,name])=>({c,name,d:l.flatMap(u=>u.data.map(x=>({...x,early:x.t-u.data[0].t<p.skip})))}));
  const rs=runs.flatMap(u=>u.d.map(x=>x.r)),lo=Math.min(...rs)-200,hi=Math.max(...rs)+200,X=r=>45+(r-lo)/(hi-lo)*740;
  const series=(d,k,worst)=>{const o={};d.forEach(x=>{if(isFinite(x[k]))(o[x.r]=o[x.r]||[]).push(x[k])});return Object.keys(o).map(Number).sort((a,b)=>a-b).map(r=>[r,worst?Math.max(...o[r].map(Math.abs)):o[r].reduce((a,b)=>a+b,0)/o[r].length])};
  const chart=(title,lines,step)=>{
@@ -139,17 +139,18 @@ function health(sel,p){
   const k=u.d.filter(x=>isFinite(x.kr));
   if(k.length){const w=k.reduce((a,b)=>Math.abs(b.kr)>Math.abs(a.kr)?b:a),v=Math.abs(w.kr);out+=say(v?`Knock retard: ${v.toFixed(1)}° at most, at ${Math.round(w.r)} RPM`:'Knock retard: none logged in this pull',v>=p.klim)}
   else out+=say('Knock retard: not logged, so knock was not checked');
-  const f=u.d.filter(x=>isFinite(x.la));
+  const f=u.d.filter(x=>isFinite(x.la)&&!x.early);
   if(f.length){
    const t=f.filter(x=>isFinite(x.ls));
    if(t.length){const w=t.reduce((a,b)=>b.la-b.ls>a.la-a.ls?b:a),g=w.la-w.ls;out+=say(g>0?`Fueling: furthest lean of target is ${g.toFixed(3)} lambda at ${Math.round(w.r)} RPM`:'Fueling: never leaner than target',g>p.llim)}
    else{const w=f.reduce((a,b)=>b.la>a.la?b:a);out+=say(`Fueling: leanest is lambda ${w.la.toFixed(3)} (AFR ${(w.la*14.7).toFixed(1)}) at ${Math.round(w.r)} RPM`,w.la>p.lmax)}
-  }else out+=say('Fueling: lambda or AFR not logged, so it was not checked');
+  }else out+=say('Fueling: no lambda or AFR readings after the ignored start of the pull, so it was not checked');
   if(!u.d.some(x=>isFinite(x.ta)))out+=say('Timing advance: not logged');
  }
  out+=chart('Knock retard (degrees)',runs.map(u=>[series(u.d,'kr',true),u.c]),1);
  out+=chart('Timing advance (degrees)',runs.map(u=>[series(u.d,'ta'),u.c]),5);
- out+=chart('Lambda (dotted is target)',runs.flatMap(u=>[[series(u.d,'ls'),u.c,true],[series(u.d,'la'),u.c]]),.05);
+ out+=chart(runs.some(u=>u.d.some(x=>isFinite(x.ls)))?'Lambda (solid is actual, dotted is target)':'Lambda (no target column selected)',runs.flatMap(u=>[[series(u.d,'la'),u.c]]).concat(runs.map(u=>[series(u.d,'ls'),u.c==='--a'?'--ink':'--tq',true])),.05);
+ out+=`<p>Fueling warnings ignore the first ${p.skip} s of each pull, while the engine moves from closed to open loop. The chart still shows it.</p>`;
  $('health').innerHTML=out;
 }
 function summary(p){
@@ -161,7 +162,7 @@ function summary(p){
    const pts=Object.values(run(u,p).pts);
    if(pts.length)facts.push('peak about '+Math.max(...pts).toFixed(0)+' wheel hp');
    facts.push(time.toFixed(1)+' s long',hz.toFixed(0)+' rows per second');
-   const k=d.filter(x=>isFinite(x.kr)),f=d.filter(x=>isFinite(x.la));
+   const k=d.filter(x=>isFinite(x.kr)),f=d.filter(x=>isFinite(x.la)&&x.t-a.t>=p.skip);
    let knock=null,missing=[];
    if(k.length){
     const w=k.reduce((m,x)=>Math.abs(x.kr)>Math.abs(m.kr)?x:m);knock=Math.abs(w.kr);
