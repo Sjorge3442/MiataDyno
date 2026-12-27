@@ -21,8 +21,10 @@ input,select,button{font:inherit;width:100%;box-sizing:border-box;background:var
 button{cursor:pointer;width:auto}
 </style></head><body><main>
 <h1>NC Miata virtual dyno</h1>
-<p>Load one or more CSV logs of full-throttle 3rd gear pulls. Each file needs time and RPM. Files stay in your browser.</p>
-<div class="sheet"><div class="g"><div><label for="f">Run A, the baseline (CSV)</label><input id="f" type="file" accept=".csv,.txt" multiple></div><div><label for="fb">Run B, to compare (CSV)</label><input id="fb" type="file" accept=".csv,.txt" multiple></div></div><p>Picking several files in one slot averages them.</p>
+<p>Load one or more CSV logs with full-throttle pulls in 3rd gear. Each file needs time and RPM. Files stay in your browser.</p>
+<div class="sheet"><div class="g"><div><label for="f">Run A, the baseline (CSV)</label><input id="f" type="file" accept=".csv,.txt" multiple></div><div><label for="fb">Run B, to compare (CSV)</label><input id="fb" type="file" accept=".csv,.txt" multiple></div></div><p>Every full-throttle pull in a log is listed below, in the order it happened. Leave run B empty to compare two pulls from the run A log.</p>
+<div class="g"><div><label for="pa">Run A pull</label><select id="pa"></select></div><div><label for="pb">Run B pull</label><select id="pb"></select></div></div>
+<svg id="tl" viewBox="0 0 800 200" role="img" aria-label="RPM over time around each selected pull"></svg>
 <div class="g" id="cols"></div><p id="msg" role="status"></p><button id="demo">Show example data</button></div>
 <div class="sheet"><label for="metric">Chart shows</label><select id="metric" style="width:auto"><option value="hp">Wheel horsepower</option><option value="tq">Wheel torque (lb-ft)</option><option value="both">Horsepower and torque</option></select><div class="peaks" id="peaks"></div><svg id="c" viewBox="0 0 800 430" role="img" aria-label="Run A and run B against RPM"></svg><label id="key"></label><svg id="d" viewBox="0 0 800 170" role="img" aria-label="Change from run A to run B at each RPM"></svg></div>
 <div class="sheet"><div class="g" id="set"></div></div>
@@ -43,23 +45,49 @@ function pickers(){
  const head=files[0].head;
  $('cols').innerHTML=C.map(([k,l,re])=>{const g=head.findIndex(x=>re.test(x));return`<div><label for="col_${k}">${l}</label><select id="col_${k}"><option value="">none</option>${head.map((x,i)=>`<option value="${i}" ${i==g?'selected':''}>${x.replace(/</g,'&lt;')}</option>`).join('')}</select></div>`}).join('');
 }
-function run(file,p){
+function pulls(file){
  const names=files[0].head,idx={};
  for(const[k]of C){const v=$('col_'+k).value;idx[k]=v===''?-1:file.head.indexOf(names[v])}
  if(idx.t<0||idx.r<0)throw Error('Choose the time and RPM columns.');
  const num=(row,i)=>{if(i<0)return NaN;const s=row[i]||'';if(s.includes(':'))return s.split(':').reduce((a,b)=>a*60+ +b,0);return s===''?NaN:+s};
- let a=file.rows.map(x=>({t:num(x,idx.t),r:num(x,idx.r),th:num(x,idx.th),m:num(x,idx.m)})).filter(x=>isFinite(x.t)&&isFinite(x.r));
+ const a=file.rows.map(x=>({t:num(x,idx.t),r:num(x,idx.r),th:num(x,idx.th),m:num(x,idx.m)})).filter(x=>isFinite(x.t)&&isFinite(x.r));
  if(a.length<8)throw Error(file.name+' has too few rows with numbers.');
  const gaps=a.slice(1).map((x,i)=>x.t-a[i].t).sort((x,y)=>x-y);
  if(gaps[gaps.length>>1]>5)a.forEach(x=>x.t/=1000);
- const top=a.reduce((m,x)=>x.th>m?x.th:m,0);
- let best=[],cur=[],peak=0;
+ const top=a.reduce((m,x)=>x.th>m?x.th:m,0),found=[];
+ let cur=[],peak=0;
+ const close=()=>{
+  if(cur.length){
+   let lo=0,hi=0;cur.forEach((x,i)=>{if(x.r<cur[lo].r)lo=i});
+   cur=cur.slice(lo);cur.forEach((x,i)=>{if(x.r>cur[hi].r)hi=i});
+   const d=cur.slice(0,hi+1),span=d[d.length-1].r-d[0].r,time=d[d.length-1].t-d[0].t;
+   if(d.length>=8&&span>=1000&&(idx.th>=0||span/time>150))found.push({data:d,all:a});
+  }
+  cur=[];peak=0;
+ };
  for(const x of a){
-  const ok=(idx.th<0||x.th>=top*.85)&&x.r>1800&&(!cur.length||(x.r>=peak-150&&x.t-cur[cur.length-1].t<1));
-  if(ok){cur.push(x);peak=Math.max(peak,x.r)}else{cur=[];peak=0}
-  if(cur.length&&cur[cur.length-1].r-cur[0].r>(best.length?best[best.length-1].r-best[0].r:0))best=cur.slice();
+  const full=(idx.th<0||x.th>=top*.85)&&x.r>1800;
+  if(cur.length&&(!full||x.r<peak-150||x.t-cur[cur.length-1].t>=1))close();
+  if(full){cur.push(x);peak=Math.max(peak,x.r)}
  }
- if(best.length<8||best[best.length-1].r-best[0].r<1500)throw Error('No clean pull found in '+file.name+'. It needs at least 1,500 RPM of steady climb.');
+ close();
+ return found;
+}
+const r100=v=>Math.round(v/100)*100;
+function choose(id,list,fallback,none,reset){
+ const found=list.flatMap(f=>pulls(f).map(u=>({...u,file:f.name})));
+ if(!found.length)throw Error('No full-throttle pull found. A pull needs full throttle and at least 1,000 RPM of steady climb.');
+ const old=$(id).value;
+ const opts=found.map((u,i)=>[String(i),`Pull ${i+1}: ${r100(u.data[0].r)} to ${r100(u.data[u.data.length-1].r)} RPM${list.length>1?' ('+u.file.replace(/</g,'&lt;')+')':''}`]);
+ if(found.length>1)opts.push(['all','Average of all pulls']);
+ if(none)opts.unshift(['','None']);
+ const val=!reset&&opts.some(o=>o[0]===old)?old:fallback<found.length&&fallback>=0?String(fallback):'';
+ $(id).innerHTML=opts.map(([v,l])=>`<option value="${v}" ${v===val?'selected':''}>${l}</option>`).join('');
+ $(id).value=val;
+ return val==='all'?found:val===''?[]:[found[+val]];
+}
+function run(pull,p){
+ const best=pull.data;
  const rad=p.dia*.0254/2*.98,k=2*Math.PI*rad/(60*p.gear*p.fd),mass=p.w*.453592,rho=p.baro*1000/(287.05*(p.temp+273.15));
  const bins={};let maf=0;
  for(const x of best){
@@ -74,15 +102,29 @@ function run(file,p){
  const pts={};for(const b in bins)pts[b]=bins[b].reduce((s,y)=>s+y,0)/bins[b].length;
  return{pts,maf};
 }
-function draw(){
+function timeline(sel){
+ let g='';
+ sel.forEach(([list,c,name],n)=>{
+  if(list.length!==1)return;
+  const{data,all}=list[0],t0=data[0].t-2,t1=data[data.length-1].t+2,near=all.filter(x=>x.t>=t0&&x.t<=t1);
+  const max=Math.max(...near.map(x=>x.r)),min=Math.min(...near.map(x=>x.r));
+  const path=(d,col,w)=>`<path fill="none" stroke="var(${col})" stroke-width="${w}" d="M${d.map(x=>(10+(x.t-t0)/(t1-t0)*780).toFixed(1)+' '+(n*100+90-(x.r-min)/(max-min||1)*65).toFixed(1)).join('L')}"/>`;
+  g+=`<text x="10" y="${n*100+14}" fill="var(--mute)" font-size="14">Run ${name}: RPM over time, pull highlighted with 2 seconds either side</text>`+path(near,'--mute',1.5)+path(data,c,4);
+ });
+ $('tl').innerHTML=g;
+}
+function draw(reset){
+ $('tl').innerHTML='';
  $('c').innerHTML=$('d').innerHTML=$('peaks').innerHTML=$('key').textContent='';
  if(!files.length){$('msg').textContent='Load run A to begin.';return}
  const p={};for(const[k]of S)p[k]=+$(k).value;
  const sel=$('metric').value,list_=sel==='both'?['hp','tq']:[sel];
  try{
+  const la=choose('pa',files,0,false,reset),lb=choose('pb',filesB.length?filesB:files,filesB.length?0:1,true,reset);
+  timeline([[la,'--a','A'],[lb,'--b','B']]);
   const side=list=>{if(!list.length)return null;const runs=list.map(f=>run(f,p)),o={};
    [...new Set(runs.flatMap(u=>Object.keys(u.pts)))].forEach(r=>{const v=runs.map(u=>u.pts[r]).filter(x=>x!=null),h=v.reduce((x,y)=>x+y,0)/v.length;o[r]=h});return o};
-  const HA=side(files),HB=side(filesB);
+  const HA=side(la),HB=side(lb);
   const to=(o,m)=>o&&Object.fromEntries(Object.entries(o).map(([r,h])=>[r,m==='tq'?h*5252/r:h]));
   const arr=o=>Object.keys(o).map(Number).sort((x,y)=>x-y).map(r=>[r,o[r]]);
   const all=list_.flatMap(m=>[HA,HB].filter(Boolean).flatMap(o=>arr(to(o,m))));
@@ -121,27 +163,32 @@ function draw(){
   }
   });
   $('c').innerHTML=g+lines;$('d').innerHTML=diff;$('d').setAttribute('viewBox','0 0 800 '+170*list_.length);
-  $('key').textContent=HB?'Gray is run A, blue is run B. Green shading means B made more, red means less. Bars show B minus A.'+(sel==='both'?' Solid lines are horsepower, dashed lines are torque.':''):'Load run B to see the differences.';
+  $('key').textContent=HB?'Gray is run A, blue is run B. Green shading means B made more, red means less. Bars show B minus A.'+(sel==='both'?' Solid lines are horsepower, dashed lines are torque.':''):'Choose a run B pull to see the differences.';
   $('peaks').innerHTML=cards;
   $('msg').textContent=isDemo?'Showing made-up example data, not your car.':'';
  }catch(e){$('msg').textContent=e.message;$('c').innerHTML=''}
 }
-function sample(gain){
- const curve=r=>130-((r-4800)/300)**2*.3+gain*Math.sin((r-3600)/900);
- let r=2500,t=0,out='Time,RPM,Throttle,MAF\n';
+function sample(){
  const k=2*Math.PI*.2998/(60*1.64*4.1),m=2700*.453592;
- while(r<7100){
-  out+=`${t.toFixed(2)},${r.toFixed(0)},100,${(curve(r)*r/5252*1.4).toFixed(1)}\n`;
-  const v=r*k,F=curve(r)*r/5252*745.7/v;
-  r+=(F-.013*m*9.81-.5*1.22*.62*v*v)/(m*1.08*k)*.05;t+=.05;
+ let t=0,out='Time,RPM,Throttle,MAF\n';
+ const row=(r,th,curve)=>{out+=`${t.toFixed(2)},${r.toFixed(0)},${th},${(curve*r/5252*1.4).toFixed(1)}\n`;t+=.05};
+ for(const[start,end,gain]of[[2400,7000,0],[2400,6500,5]]){
+  for(let i=0;i<60;i++)row(start,15,30);
+  let r=start;
+  while(r<end){
+   const c=130-((r-4800)/300)**2*.3+gain*Math.sin((r-3600)/900),v=r*k;
+   row(r,100,c);
+   r+=(c*r/5252*745.7/v-.013*m*9.81-.5*1.22*.62*v*v)/(m*1.08*k)*.05;
+  }
+  for(let i=0;i<60;i++){row(r,0,10);r-=30}
  }
  return parse(out,'example');
 }
-function demo(){isDemo=true;files=[sample(0)];filesB=[sample(5)];pickers();draw()}
+function demo(){isDemo=true;files=[sample()];filesB=[];pickers();draw(true)}
 for(const id of['f','fb'])$(id).onchange=async e=>{if(!e.target.files.length)return;
  try{const got=await Promise.all([...e.target.files].map(async f=>parse(await f.text(),f.name)));
   if(isDemo){files=[];filesB=[];isDemo=false}
-  id==='f'?files=got:filesB=got;if(files.length)pickers();draw()}
+  id==='f'?files=got:filesB=got;if(files.length)pickers();draw(true)}
  catch(x){$('msg').textContent='That file could not be read. Export it as CSV and try again.'}};
 $('demo').onclick=demo;
 document.addEventListener('change',e=>{if(e.target.type!=='file')draw()});
